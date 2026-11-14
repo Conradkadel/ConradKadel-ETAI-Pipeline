@@ -2,7 +2,8 @@
 Entry point for the predictive pipeline.
 
 Run with:
-    python main.py
+    python main.py                          # COMPAS, yes/no (config.yaml)
+    python main.py config_multiclass.yaml   # week 9: COMPAS, three classes (Low / Medium / High)
 
 This orchestrates the full pipeline:
     load config -> load data -> diagnose/clean (week 3) -> drop duplicate rows (training only, week 4)
@@ -14,6 +15,7 @@ This orchestrates the full pipeline:
     -> refit the final model on the whole development set -> save results
 """
 import shutil
+import sys
 import tempfile
 from datetime import datetime
 
@@ -22,7 +24,8 @@ import yaml
 from sklearn.model_selection import StratifiedKFold
 
 from src.data import load_data
-from src.preprocessing import (add_engineered_features, clean_dataset, drop_duplicate_rows, split_features_target, split_dev_test,)
+from src.preprocessing import (add_engineered_features, clean_dataset, drop_duplicate_rows, encode_target,
+                               split_features_target, split_dev_test,)
 from src.model import build_pipeline  # week 5: preprocessing + model as ONE estimator
 from src.evaluate import (build_scorers, cross_validate_pipeline, cv_report, oof_classification_report,
                           fairness_report)
@@ -37,7 +40,9 @@ def load_config(path: str = "config.yaml") -> dict:
 
 
 def main():
-    config = load_config()
+    # week 9: the config file is chosen on the command line (default: the COMPAS yes/no one)
+    config_path = sys.argv[1] if len(sys.argv) > 1 else "config.yaml"
+    config = load_config(config_path)
     run = datetime.now().strftime("%Y%m%d_%H%M%S")
     model_type = config["model"]["type"]
 
@@ -48,7 +53,12 @@ def main():
     df_clean = add_engineered_features(df_clean, config["preprocessing"].get("engineered_features", []))
 
     mnar_sources = config["preprocessing"].get("mnar_indicator_sources", [])
+    # week 9: a text target ("Low"/"Medium"/"High") becomes 0..k-1; rows without a valid label cannot be trained on
+    df_clean[config["data"]["target"]], class_names = encode_target(df_clean[config["data"]["target"]],
+                                                                    config["data"].get("class_order"))
+    df_clean = df_clean.dropna(subset=[config["data"]["target"]])
     X, y, extras = split_features_target(df_clean, config["data"], mnar_sources)
+    y = y.astype(int)
 
     # From here on, every decision uses the development set only; the test set stays locked.
     X_dev, X_test, y_dev, y_test, extras_dev, extras_test = split_dev_test(
@@ -66,6 +76,8 @@ def main():
     n_jobs = cv_config.get("n_jobs", 1)
     selection_config = config.get("feature_selection") or {}
     selection_enabled = selection_config.get("enabled", False)
+    print(f"Config: {config_path}   |   target: {config['data']['target']}   |   "
+          f"classes: {class_names or sorted(y.unique().tolist())}")
     print(f"Model: {model_type}   |   selection metric: {selection_metric}   |   "
           f"{cv_config['n_splits']}-fold CV   |   feature selection: "
           f"{'min_votes ' + str(selection_config.get('min_votes', 2)) if selection_enabled else 'off'}")
@@ -79,10 +91,10 @@ def main():
     fold_scores, oof_proba = cross_validate_pipeline(pipeline, X_dev, y_dev, cv, scorers, selection_metric, n_jobs)
     floor, untuned = floor_scores["validation"].mean(), fold_scores["validation"].mean()
 
-    print("\nDefault hyperparameters (config.yaml)")
+    print(f"\nDefault hyperparameters ({config_path})")
     print(f"  {selection_metric}: {untuned:.3f} ± {fold_scores['validation'].std(ddof=1):.3f}   "
           f"train-validation gap: {fold_scores['gap'].mean():+.3f}   no-model floor: {floor:.3f}")
-    report = (f"Hyperparameters from config.yaml: {config['model'].get('params')}\n\n"
+    report = (f"Hyperparameters from {config_path}: {config['model'].get('params')}\n\n"
               + cv_report(fold_scores, metrics, selection_metric, "Cross-validation")
               + f"\n\nNo-model floor (dummy, same folds): {selection_metric} = {floor:.3f}")
     final_scores = fold_scores
@@ -92,7 +104,7 @@ def main():
     if tuning_enabled:
         search_spaces = tuning_config.get("search_spaces") or {}
         if model_type not in search_spaces:
-            raise ValueError(f"tuning is enabled but config.yaml has no tuning.search_spaces for "
+            raise ValueError(f"tuning is enabled but {config_path} has no tuning.search_spaces for "
                              f"'{model_type}'. Add one, or set tuning.enabled: false.")
         search_space = dict(search_spaces[model_type])
         if selection_enabled:
@@ -125,8 +137,9 @@ def main():
     print(f"\nAll metrics ({'tuned model' if tuning_enabled else 'default hyperparameters'}, mean ± std)")
     for name in metrics:
         print(f"  {name:<18s} {final_scores[name].mean():.3f} ± {final_scores[name].std(ddof=1):.3f}")
-    report += "\n\n" + oof_classification_report(y_dev, oof_proba)
-    report += "\n" + fairness_report(y_dev, oof_proba, extras_dev, sensitive_attr=config["data"]["sensitive_attr"])
+    report += "\n\n" + oof_classification_report(y_dev, oof_proba, class_names=class_names)
+    report += "\n" + fairness_report(y_dev, oof_proba, extras_dev, sensitive_attr=config["data"]["sensitive_attr"],
+                                     class_names=class_names)
 
     pipeline.fit(X_dev, y_dev)
     refit = f"Final model: {model_type} refit on all {len(X_dev)} development rows."

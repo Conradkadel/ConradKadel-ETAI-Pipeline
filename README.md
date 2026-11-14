@@ -3,6 +3,31 @@
 - Student 20260680 - Conrad Kadel
 
 
+Class 9 - mid-November (Beyond COMPAS, option B: three classes)
+
+This week there was no new technique. I made the pipeline work for a different kind of target: same COMPAS data, but predicting COMPAS's own risk category `score_text` (Low / Medium / High) instead of `two_year_recid`. It has its own config, `config_multiclass.yaml`, and the COMPAS yes/no run is unchanged.
+
+```bash
+python main.py                          # COMPAS, yes/no  (config.yaml, results in results/)
+python main.py config_multiclass.yaml   # three classes   (results in results_multiclass/)
+```
+
+Results (5-fold nested CV on the 5771 development rows, tuned with 15 Optuna trials; selection metric ROC-AUC one-vs-rest; locked test set untouched):
+
+| Run | Model | Feature selection | ROC-AUC (ovr) | Accuracy | Macro F1 |
+|---|---|---|---|---|---|
+| Target (course notebook) | -- | -- | >= 0.75 | >= 0.63 | >= 0.53 |
+| No model (always "Low"; from the notebook) | dummy | -- | 0.50 | 0.54 | 0.23 |
+| `20261114_232953` | gradient boosting | on (kept 3 of 18 features) | 0.758 ± 0.009 | 0.629 | 0.525 |
+| `20261114_233358` | gradient boosting | off (all 18 features) | **0.764 ± 0.008** | **0.630** | 0.522 |
+
+
+Findings:
+- ROC-AUC (0.758 / 0.764) is above the 0.75 target in both runs, and accuracy is at the 0.63 target. Macro F1 (0.522 - 0.525) is just below the 0.53 target and I did not reach it: I only tried gradient boosting this time and did not compare more models or add class weights, which the notebook says raises F1 but lowers accuracy.
+- Feature selection on keeps only age, priors_count and priors_per_adult_year (3 of 18) and is 0.006 ROC-AUC worse than keeping everything. That is smaller than the fold-to-fold std (0.008 - 0.009) and I did not run the corrected paired test, so I would not call either one a winner.
+- The hardest class is Medium: recall 0.25 and F1 0.31, against 0.89 / 0.77 for Low and 0.42 / 0.49 for High (selection on run). Most Medium people are predicted Low (883 of 1531). Medium sits between the other two classes and has no feature of its own that separates it, so the model mostly picks Low or High.
+- Fairness (share of people not truly High but predicted High): African-American 0.10 vs Caucasian 0.06 with selection on, 0.08 vs 0.04 with it off. The ratio is again about 2x, as in the yes/no task.
+
 First Test Class 1 - 16th of September
 
 Precision Decision Tree :
@@ -119,7 +144,8 @@ Findings:
 ```
 .
 ├── main.py                  # entry point: run the whole pipeline
-├── config.yaml               # all tunable settings live here
+├── config.yaml               # all tunable settings live here (COMPAS, yes/no)
+├── config_multiclass.yaml    # week 9: the same, for the three-class target score_text
 ├── requirements.txt
 ├── src/
 │   ├── data.py               # loading
@@ -129,6 +155,7 @@ Findings:
 │   ├── tuning.py             # hyperparameter tuning with Optuna + nested cross-validation (week 5)
 │   └── results.py            # saves each run's report to disk, and its scores to the scoreboard results/runs.csv (week 7)
 ├── results/                  # created automatically -- one file per run (not tracked in git)
+├── results_multiclass/       # week 9: the same for config_multiclass.yaml
 └── data/
     ├── compas_two_year_recidivism.csv
     └── README.md              # problem description + full data dictionary
@@ -147,6 +174,7 @@ This table is updated after each practical class, so you can always see what cha
 | 6 | Ensembles in depth: random forest, oblique random forest, AdaBoost (+ feature engineering) | Two new model types in `src/model.py`: `oblique_random_forest` (a forest of oblique trees built from scikit-learn parts -- every tree splits on its own random sparse linear combinations of the features, via `SparseRandomProjection` inside `BaggingClassifier`) and `adaboost` (AdaBoost over decision trees of a chosen depth; stumps by default), both registered in `_MODELS`; `config.yaml` gains search spaces for the three ensembles -- the forests tune tree size (`max_depth`, `min_samples_leaf`) and decorrelation (`max_features` / number of combinations) but not the number of trees, AdaBoost tunes its base trees' depth, its number of rounds and its learning rate, and logistic regression gets a search space for `C`; `corrected_paired_test()` in `src/evaluate.py` compares two models scored on the same folds (Nadeau & Bengio's corrected paired t-test), so a "winner" is only called when the difference is bigger than fold-to-fold noise; **hand-made features** (`priors_per_adult_year`, `young_with_priors`; fixed formulas in `src/preprocessing.py`, switched on in `config.yaml` under `preprocessing.engineered_features`); CV/tuning metric switched from accuracy to **macro-F1** (`cv.scoring: f1_macro`), so both classes count equally; `scipy` listed in `requirements.txt` (it already came with scikit-learn, so nothing new to install) -- see "Class 5 & 6" at the top |
 | 7 | Gradient boosting + evaluating with probabilities | Two new model types in `src/model.py`: `gradient_boosting` (`GradientBoostingClassifier`: each shallow tree fits the gradient of the log-loss left by the trees before it) and `hist_gradient_boosting` (the same idea on binned features: much faster on large data, and it handles missing values itself), plus `naive_bayes` (`GaussianNB`) registered in `_MODELS`; gradient boosting is now the model `main.py` runs, with a search space for each booster in `config.yaml`; evaluation now reports **several metrics** (accuracy, balanced accuracy, precision, recall, F1, F-beta, ROC-AUC, average precision) and one **selection metric** (`cv.selection_metric`, ROC-AUC) that tuning maximises and runs are ranked by; out-of-fold **probabilities** (not just labels) feed the reports, with a confusion matrix; new `build_scorers()` in `src/evaluate.py`; new `save_scores()` in `src/results.py`: every run adds a row to `results/runs.csv` (the model and its settings, the score on each fold, the no-model floor and the untuned score on the same folds), so any two runs on the same data and folds can be compared with `corrected_paired_test()` -- see "Class 7" at the top |
 | 8 | XGBoost + feature selection | `src/model.py` gains `xgboost` (`XGBClassifier`: gradient boosting with extra brakes inside every split -- `gamma`, `reg_alpha`, `reg_lambda`, `min_child_weight`) and a `VoteSelector` (a random forest, gradient boosting and an L1 logistic regression vote; features with at least `min_votes` votes are kept); `build_pipeline()` takes `selection_config` and `memory` and adds a `"select"` step between `"prep"` and `"model"`, so selection is re-fitted on the training rows of every fold and never sees the validation fold; `config.yaml` gains a `feature_selection` section (`enabled`, `min_votes`, and `select__min_votes` tuned together with the model) and an `xgboost` search space (including `gamma` and `reg_alpha`); `main.py` gives each run a temporary cache folder (so tuning the model does not refit the preprocessing and selection in every trial, deleted at the end), prints the features kept and adds a `feature_selection` column to the scoreboard; the report header records the selection setting; `xgboost` added to `requirements.txt` (macOS: `brew install libomp`) |
+| 9 | Beyond COMPAS -- option B, three classes | The pipeline now also runs on a three-class target: `python main.py config_multiclass.yaml` predicts COMPAS's `score_text` (Low / Medium / High) with its own config and results folder, evaluated with macro metrics and one-vs-rest ROC-AUC; `python main.py` (COMPAS yes/no) is unchanged -- see "Class 9" at the top |
 
 ## Preprocessing decisions
 
@@ -237,10 +265,11 @@ If it still doesn't stick (common on locked-down school/lab machines with a Grou
 With the environment active (see above), from the project's root
 folder, on any OS:
 ```bash
-python main.py
+python main.py                          # COMPAS yes/no (config.yaml)
+python main.py config_multiclass.yaml   # week 9: three classes (config_multiclass.yaml)
 ```
 
-This loads `config.yaml`, diagnoses and cleans the data (week 3), locks the final test set away, cross-validates preprocessing + model on the development set (week 4), and prints:
+This loads `config.yaml` (or the config file you pass), diagnoses and cleans the data (week 3), locks the final test set away, cross-validates preprocessing + model on the development set (week 4), and prints:
 - **a per-fold cross-validation table** -- train and validation score (the selection metric `cv.selection_metric`, now ROC-AUC; the other metrics are listed too) for each of the 5 folds, the gap between them, and their mean ± std. Comparing train and validation is how you catch overfitting: if the model looks much better on the data it was trained on than on data it's never seen, it has memorised rather than learned something that generalises.
 - a classification report on the out-of-fold predictions
 - a false-positive-rate-by-race comparison between our model and COMPAS's own score (same rows)

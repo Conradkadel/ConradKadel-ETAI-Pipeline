@@ -116,6 +116,24 @@ def add_missingness_indicators(df: pd.DataFrame, mnar_indicator_sources: list) -
     return out
 
 
+def encode_target(y: pd.Series, class_order: list = None):
+    """
+    Week 9: turns a text target (e.g. "Low" / "Medium" / "High") into the integers 0..k-1 that every
+    model needs (XGBoost refuses text labels). `class_order` fixes which text gets which integer
+    (e.g. ["Low", "Medium", "High"] -> 0, 1, 2); without it the classes are sorted alphabetically.
+    A target that is already numeric (COMPAS's 0/1) is returned unchanged, so the binary run
+    does not change at all.
+
+    Returns (y_encoded, class_names): the names in integer order (None for a numeric target).
+    Rows whose label is missing or not in `class_order` have no class, so they come back as NaN
+    and the caller must drop them.
+    """
+    if y is None or pd.api.types.is_numeric_dtype(y):
+        return y, None
+    class_names = list(class_order) if class_order else sorted(y.dropna().unique())
+    return y.map({name: i for i, name in enumerate(class_names)}), class_names
+
+
 def split_features_target(df: pd.DataFrame, data_config: dict, mnar_indicator_sources: list):
     """
     Returns (X, y, extras). `y` is `None` and `extras` has no target column when called
@@ -139,6 +157,8 @@ def split_features_target(df: pd.DataFrame, data_config: dict, mnar_indicator_so
 
 _SCALERS = {"none": "passthrough", "standard": StandardScaler, "minmax": MinMaxScaler, "robust": RobustScaler}
 # Each entry takes a random_state (only the target encoder actually uses it).
+# Week 9: target_type="auto" lets the target encoder look at y itself: 0/1 -> one column per category
+# (exactly as before); 3+ classes -> one column per category PER CLASS.
 # Target encoding uses sklearn's TargetEncoder (new in week 4, replacing category_encoders'):
 # during fit it *cross-fits* -- each training row is encoded with category means computed
 # on the OTHER internal folds, never on its own label. Without that, a row's own target
@@ -148,7 +168,7 @@ _ENCODERS = {
     "onehot": lambda seed: OneHotEncoder(handle_unknown="ignore", sparse_output=False),
     "ordinal": lambda seed: OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1),
     "count": lambda seed: CountEncoder(handle_unknown=0, handle_missing=0),
-    "target": lambda seed: TargetEncoder(target_type="binary", cv=StratifiedKFold(5, shuffle=True, random_state=seed)),
+    "target": lambda seed: TargetEncoder(target_type="auto", cv=StratifiedKFold(5, shuffle=True, random_state=seed)),
 }
 
 

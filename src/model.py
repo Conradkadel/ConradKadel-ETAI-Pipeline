@@ -8,6 +8,7 @@ from sklearn.dummy import DummyClassifier
 from sklearn.ensemble import BaggingClassifier, RandomForestClassifier, AdaBoostClassifier, GradientBoostingClassifier, HistGradientBoostingClassifier
 from sklearn.feature_selection import SelectorMixin
 from sklearn.linear_model import LogisticRegression
+from sklearn.multiclass import OneVsRestClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.random_projection import SparseRandomProjection
 from sklearn.tree import DecisionTreeClassifier
@@ -40,10 +41,17 @@ class VoteSelector(SelectorMixin, BaseEstimator):
     def fit(self, X, y):
         forest = RandomForestClassifier(n_estimators=200, min_samples_leaf=20, random_state=self.random_state, n_jobs=-1).fit(X, y)
         booster = GradientBoostingClassifier(random_state=self.random_state).fit(X, y)
-        lasso = LogisticRegression(l1_ratio=1.0, C=0.01, solver="liblinear").fit(X, y)
+        lasso = LogisticRegression(l1_ratio=1.0, C=0.01, solver="liblinear")
+        if len(np.unique(y)) > 2:
+            # week 9: liblinear only does yes/no, so with 3+ classes fit one L1 model per class ("this class vs the rest")
+            # and stack their coefficients: one row per class, as a multiclass model would give
+            lasso = OneVsRestClassifier(lasso).fit(X, y)
+            lasso_coef = np.vstack([est.coef_ for est in lasso.estimators_])
+        else:
+            lasso_coef = lasso.fit(X, y).coef_
         self.votes_ = ((forest.feature_importances_ > forest.feature_importances_.mean()).astype(int)
                        + (booster.feature_importances_ > booster.feature_importances_.mean())
-                       + (np.abs(lasso.coef_[0]) > 1e-8))
+                       + (np.abs(lasso_coef).max(axis=0) > 1e-8))      # week 9: one row of coefficients per class -> used if ANY class uses it
         self.support_ = self.votes_ >= self.min_votes
         return self
 
