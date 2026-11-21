@@ -6,3 +6,4 @@ category-encoders>=2.6
 optuna>=4.0
 scipy>=1.10
 xgboost>=2.0
+joblib>=1.3

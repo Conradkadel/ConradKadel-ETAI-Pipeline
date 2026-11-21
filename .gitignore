@@ -11,3 +11,5 @@ week5/
 week6/
 
 results_multiclass/
+models/
+predictions.csv

@@ -13,12 +13,15 @@ This orchestrates the full pipeline:
     -> week 5: hyperparameter tuning (Optuna) + nested CV, if tuning.enabled
     -> out-of-fold classification report + fairness check
     -> refit the final model on the whole development set -> save results
+    -> week 10: the refit pipeline is saved to disk, for `predict.py`
 """
+import os
 import shutil
 import sys
 import tempfile
 from datetime import datetime
 
+import joblib
 import optuna
 import yaml
 from sklearn.model_selection import StratifiedKFold
@@ -80,7 +83,8 @@ def main():
           f"classes: {class_names or sorted(y.unique().tolist())}")
     print(f"Model: {model_type}   |   selection metric: {selection_metric}   |   "
           f"{cv_config['n_splits']}-fold CV   |   feature selection: "
-          f"{'min_votes ' + str(selection_config.get('min_votes', 2)) if selection_enabled else 'off'}")
+          f"{'min_votes ' + str(selection_config.get('min_votes', 2)) if selection_enabled else 'off'}   |   "
+          f"numeric imputer: {config['preprocessing'].get('imputation', {}).get('numeric_strategy', 'median')}")
     print(f"Data:  {len(X_dev)} development rows   |   {len(X_test)} test rows locked away (not used)")
 
     cache_dir = tempfile.mkdtemp(prefix="pipeline_cache_")       # deleted at the end of the run
@@ -157,15 +161,16 @@ def main():
     row = {"run": run, "data": config["data"]["path"], "model": model_type, "tuned": tuning_enabled,
            "feature_selection": (f"min_votes {pipeline.named_steps['select'].min_votes}" if selection_enabled else "off"),
            "encoder": config["preprocessing"]["encoder"], "scaler": config["preprocessing"]["scaler"],
+           "imputer": config["preprocessing"].get("imputation", {}).get("numeric_strategy", "median"),
            "params": str(config["model"].get("params")), "tuned_params": str(study.best_params) if tuning_enabled else "",
            "metric": selection_metric, "mean": final_scores["validation"].mean(),
            "std": final_scores["validation"].std(ddof=1), "untuned": untuned, "floor": floor,
            **{f"fold_{i}": score for i, score in enumerate(final_scores["validation"], start=1)}}
     runs = save_scores(config.get("output", {}).get("scoreboard", "results/runs.csv"), row)
     same = runs[(runs["data"] == row["data"]) & (runs["metric"] == selection_metric)]
-    board = (same.fillna({"feature_selection": "off"})          # runs before week 8 had no selection
+    board = (same.fillna({"feature_selection": "off", "imputer": "median"})   # runs before week 8 had no selection; before week 10 the imputer was the median
              .sort_values("mean", ascending=False)
-             [["run", "model", "tuned", "encoder", "scaler", "feature_selection", "mean", "std", "untuned", "floor"]]
+             [["run", "model", "tuned", "encoder", "scaler", "imputer", "feature_selection", "mean", "std", "untuned", "floor"]]
              .rename(columns={"mean": selection_metric})
              .to_string(index=False, float_format=lambda v: f"{v:.3f}"))
     print(f"\nScoreboard (runs on the same data and metric; best first)\n{board}")
@@ -173,7 +178,14 @@ def main():
 
     path = save_run(config.get("output", {}).get("results_dir", "results"), run, config, report)
     shutil.rmtree(cache_dir, ignore_errors=True)       # week 8: delete this run's cache folder
-    print(f"\n{refit}\n{kept_line}\nFull report (per-fold tables, tuning, confusion matrix, fairness): {path}")
+
+    # week 10: the final fitted pipeline, which predict.py loads to predict new data.
+    model_path = config.get("output", {}).get("model_path", "models/model.joblib")
+    os.makedirs(os.path.dirname(model_path) or ".", exist_ok=True)
+    pipeline.set_params(memory=None)                # the cache folder was deleted; the saved model doesn't need it
+    joblib.dump(pipeline, model_path)
+    print(f"\n{refit}\n{kept_line}\nFull report (per-fold tables, tuning, confusion matrix, fairness): {path}"
+          f"\nModel saved for predict.py: {model_path}")
 
 
 if __name__ == "__main__":

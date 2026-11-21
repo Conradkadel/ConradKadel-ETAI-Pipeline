@@ -3,6 +3,13 @@
 - Student 20260680 - Conrad Kadel
 
 
+Class 10 - mid-November (missing values and predicting new data)
+
+- The numeric imputer is now a setting in `config.yaml` (`preprocessing.imputation.numeric_strategy`): `median`, `mean`, `knn`, `iterative` (MICE, one completed dataset) or `random_forest` (missForest idea). Numeric columns are scaled first, then imputed.
+- Rows with a gap are not deleted (a deployed model can't delete a person). Gaps that carry information (`priors_count`, `c_charge_degree`) also get a `<col>_was_missing` flag. Every imputer learns from the features only, never from the label, so it also runs on new people.
+- Scores: the four imputers could not be run in time; the scores and the corrected paired test will be submitted later. The pipeline keeps the `median` for now (the simplest and fastest).
+- Predicting new data: `main.py` now saves the final model and `predict.py` predicts a new CSV with it. The output has one row per input row (20 in, 20 out): `id`, `probability` and `prediction` (1 if the probability is at least 0.5).
+
 Class 9 - mid-November (Beyond COMPAS, option B: three classes)
 
 This week there was no new technique. I made the pipeline work for a different kind of target: same COMPAS data, but predicting COMPAS's own risk category `score_text` (Low / Medium / High) instead of `two_year_recid`. It has its own config, `config_multiclass.yaml`, and the COMPAS yes/no run is unchanged.
@@ -143,7 +150,8 @@ Findings:
 
 ```
 .
-├── main.py                  # entry point: run the whole pipeline
+├── main.py                  # entry point: train, evaluate and save the model
+├── predict.py               # entry point: predict a new CSV with the saved model (week 10)
 ├── config.yaml               # all tunable settings live here (COMPAS, yes/no)
 ├── config_multiclass.yaml    # week 9: the same, for the three-class target score_text
 ├── requirements.txt
@@ -156,8 +164,10 @@ Findings:
 │   └── results.py            # saves each run's report to disk, and its scores to the scoreboard results/runs.csv (week 7)
 ├── results/                  # created automatically -- one file per run (not tracked in git)
 ├── results_multiclass/       # week 9: the same for config_multiclass.yaml
+├── models/                   # created automatically -- model.joblib, the final fitted pipeline (not tracked in git)
 └── data/
     ├── compas_two_year_recidivism.csv
+    ├── compas_new_people.csv  # 20 people without the target, to try predict.py
     └── README.md              # problem description + full data dictionary
 ```
 
@@ -175,6 +185,28 @@ This table is updated after each practical class, so you can always see what cha
 | 7 | Gradient boosting + evaluating with probabilities | Two new model types in `src/model.py`: `gradient_boosting` (`GradientBoostingClassifier`: each shallow tree fits the gradient of the log-loss left by the trees before it) and `hist_gradient_boosting` (the same idea on binned features: much faster on large data, and it handles missing values itself), plus `naive_bayes` (`GaussianNB`) registered in `_MODELS`; gradient boosting is now the model `main.py` runs, with a search space for each booster in `config.yaml`; evaluation now reports **several metrics** (accuracy, balanced accuracy, precision, recall, F1, F-beta, ROC-AUC, average precision) and one **selection metric** (`cv.selection_metric`, ROC-AUC) that tuning maximises and runs are ranked by; out-of-fold **probabilities** (not just labels) feed the reports, with a confusion matrix; new `build_scorers()` in `src/evaluate.py`; new `save_scores()` in `src/results.py`: every run adds a row to `results/runs.csv` (the model and its settings, the score on each fold, the no-model floor and the untuned score on the same folds), so any two runs on the same data and folds can be compared with `corrected_paired_test()` -- see "Class 7" at the top |
 | 8 | XGBoost + feature selection | `src/model.py` gains `xgboost` (`XGBClassifier`: gradient boosting with extra brakes inside every split -- `gamma`, `reg_alpha`, `reg_lambda`, `min_child_weight`) and a `VoteSelector` (a random forest, gradient boosting and an L1 logistic regression vote; features with at least `min_votes` votes are kept); `build_pipeline()` takes `selection_config` and `memory` and adds a `"select"` step between `"prep"` and `"model"`, so selection is re-fitted on the training rows of every fold and never sees the validation fold; `config.yaml` gains a `feature_selection` section (`enabled`, `min_votes`, and `select__min_votes` tuned together with the model) and an `xgboost` search space (including `gamma` and `reg_alpha`); `main.py` gives each run a temporary cache folder (so tuning the model does not refit the preprocessing and selection in every trial, deleted at the end), prints the features kept and adds a `feature_selection` column to the scoreboard; the report header records the selection setting; `xgboost` added to `requirements.txt` (macOS: `brew install libomp`) |
 | 9 | Beyond COMPAS -- option B, three classes | The pipeline now also runs on a three-class target: `python main.py config_multiclass.yaml` predicts COMPAS's `score_text` (Low / Medium / High) with its own config and results folder, evaluated with macro metrics and one-vs-rest ROC-AUC; `python main.py` (COMPAS yes/no) is unchanged -- see "Class 9" at the top |
+| 10 | Missing values + a deployable pipeline | The numeric imputer is a config choice (`preprocessing.imputation.numeric_strategy`): `median`, `mean`, `knn` (`KNNImputer`), `iterative` (MICE with one completed dataset, `IterativeImputer`) or `random_forest` (the missForest idea: `IterativeImputer` with a random forest per column); the numeric columns are now scaled **before** they are imputed (scalers ignore gaps when fitting, and KNN needs one scale); none of the imputers looks at the target, so they also run on new data; the runs table and report record the imputer; `main.py` **saves the final fitted pipeline** to `models/model.joblib`; new **`predict.py`**: `python predict.py new.csv predictions.csv` cleans the file with the same rules (no rows dropped) and writes one row per input row (id, probability, prediction); `data/compas_new_people.csv` to try it; `joblib` added to `requirements.txt` -- see "Class 10" at the top |
+
+## Missing values
+
+Gaps in categorical columns are filled with the most frequent value. For numeric columns, `preprocessing.imputation.numeric_strategy` chooses how:
+
+| `numeric_strategy` | Fills a gap with | Notes |
+|---|---|---|
+| `median` / `mean` | the column's median / mean on the training rows | fast baselines |
+| `knn` | the mean of the `n_neighbors` most similar rows | needs scaled columns (the pipeline scales first) |
+| `iterative` | a prediction from the other numeric columns, refined over `max_iter` rounds (MICE, one completed dataset) | |
+| `random_forest` | the same, with a random forest per column (missForest) | the slowest |
+
+All of them are fitted on the training rows of each fold, inside the Pipeline, and none uses the target, so the same imputer runs on new data in `predict.py`. They only see the numeric columns. The `<col>_was_missing` flags (`mnar_indicator_sources`) keep the fact that a value was missing, for the columns where that is informative.
+
+## Predicting new data
+
+At the end of every run, `main.py` saves the final model (the whole fitted Pipeline: imputers, encoders, selected features and model, refit on all development rows) to `models/model.joblib` (`output.model_path` in `config.yaml`; each run overwrites it). To predict a CSV with the same columns as the training data (the target isn't needed):
+```bash
+python predict.py data/compas_new_people.csv predictions.csv
+```
+The output has one row per input row: the id, the probability and the prediction (at 0.5). The new file is cleaned with the rules in `config.yaml` and never de-duplicated: every row gets a prediction. `predict.py` always uses `config.yaml` (the COMPAS yes/no model); the three-class model of week 9 saves to `models/model_multiclass.joblib`.
 
 ## Preprocessing decisions
 
@@ -273,7 +305,7 @@ This loads `config.yaml` (or the config file you pass), diagnoses and cleans the
 - **a per-fold cross-validation table** -- train and validation score (the selection metric `cv.selection_metric`, now ROC-AUC; the other metrics are listed too) for each of the 5 folds, the gap between them, and their mean ± std. Comparing train and validation is how you catch overfitting: if the model looks much better on the data it was trained on than on data it's never seen, it has memorised rather than learned something that generalises.
 - a classification report on the out-of-fold predictions
 - a false-positive-rate-by-race comparison between our model and COMPAS's own score (same rows)
-- the final model -- the same pipeline refit on all development rows (CV estimated how good it is; this is the model itself)
+- the final model -- the same pipeline refit on all development rows (CV estimated how good it is; this is the model itself), saved to `models/model.joblib` for `predict.py` (week 10)
 - a reminder of how many rows are in the locked test set -- which is **not** evaluated
 
 All of this is also saved to a timestamped file in `results/` (e.g.`results/run_20260916_143012.txt`), so it doesn't just scroll past in your terminal -- open it later, or change something in `config.yaml` (like the model type) and compare the new file to the last one.
