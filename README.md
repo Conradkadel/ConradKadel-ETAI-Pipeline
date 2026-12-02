@@ -3,6 +3,12 @@
 - Student 20260680 - Conrad Kadel
 
 
+Class 11 - end of November (outliers and anomaly scores)
+
+- New `AnomalyScore` step (Isolation Forest or LOF, fitted on each fold's training rows) that appends how unusual each person is as one extra feature. It sits after the preprocessor and before feature selection, and is switched on in `config.yaml` (`anomaly.method`: `none`, `isolation_forest` or `lof`). Outliers are not deleted: they are real people, and a deployed model can't delete a person.
+- My guess before running: the anomaly score will not help much. The unusual people are not necessarily the ones who reoffend, and the model already has age and priors.
+- Scores: the three runs (`none`, `isolation_forest`, `lof`) and the check of how often the top 5% most unusual people reoffend will be submitted later.
+
 Class 10 - mid-November (missing values and predicting new data)
 
 - The numeric imputer is now a setting in `config.yaml` (`preprocessing.imputation.numeric_strategy`): `median`, `mean`, `knn`, `iterative` (MICE, one completed dataset) or `random_forest` (missForest idea). Numeric columns are scaled first, then imputed.
@@ -186,6 +192,7 @@ This table is updated after each practical class, so you can always see what cha
 | 8 | XGBoost + feature selection | `src/model.py` gains `xgboost` (`XGBClassifier`: gradient boosting with extra brakes inside every split -- `gamma`, `reg_alpha`, `reg_lambda`, `min_child_weight`) and a `VoteSelector` (a random forest, gradient boosting and an L1 logistic regression vote; features with at least `min_votes` votes are kept); `build_pipeline()` takes `selection_config` and `memory` and adds a `"select"` step between `"prep"` and `"model"`, so selection is re-fitted on the training rows of every fold and never sees the validation fold; `config.yaml` gains a `feature_selection` section (`enabled`, `min_votes`, and `select__min_votes` tuned together with the model) and an `xgboost` search space (including `gamma` and `reg_alpha`); `main.py` gives each run a temporary cache folder (so tuning the model does not refit the preprocessing and selection in every trial, deleted at the end), prints the features kept and adds a `feature_selection` column to the scoreboard; the report header records the selection setting; `xgboost` added to `requirements.txt` (macOS: `brew install libomp`) |
 | 9 | Beyond COMPAS -- option B, three classes | The pipeline now also runs on a three-class target: `python main.py config_multiclass.yaml` predicts COMPAS's `score_text` (Low / Medium / High) with its own config and results folder, evaluated with macro metrics and one-vs-rest ROC-AUC; `python main.py` (COMPAS yes/no) is unchanged -- see "Class 9" at the top |
 | 10 | Missing values + a deployable pipeline | The numeric imputer is a config choice (`preprocessing.imputation.numeric_strategy`): `median`, `mean`, `knn` (`KNNImputer`), `iterative` (MICE with one completed dataset, `IterativeImputer`) or `random_forest` (the missForest idea: `IterativeImputer` with a random forest per column); the numeric columns are now scaled **before** they are imputed (scalers ignore gaps when fitting, and KNN needs one scale); none of the imputers looks at the target, so they also run on new data; the runs table and report record the imputer; `main.py` **saves the final fitted pipeline** to `models/model.joblib`; new **`predict.py`**: `python predict.py new.csv predictions.csv` cleans the file with the same rules (no rows dropped) and writes one row per input row (id, probability, prediction); `data/compas_new_people.csv` to try it; `joblib` added to `requirements.txt` -- see "Class 10" at the top |
+| 11 | Outliers and anomaly detection | New `AnomalyScore` class in `src/preprocessing.py`: an Isolation Forest or a Local Outlier Factor (`novelty=True`, so it can score new rows) fitted on the training rows of each fold, which appends an `anomaly_score` column (higher = more unusual) to the preprocessed features; `build_pipeline()` places it right after `"prep"` (before feature selection, which can keep or drop it) when the new `anomaly` section of `config.yaml` sets `method` to `isolation_forest` or `lof` (`none` by default); the runs table, the printed header and the report record the anomaly method; the kept-features line passes the names through the anomaly step; nothing changes in `predict.py`: the saved Pipeline already contains the fitted detector -- see "Anomaly scores" below |
 
 ## Missing values
 
@@ -200,9 +207,21 @@ Gaps in categorical columns are filled with the most frequent value. For numeric
 
 All of them are fitted on the training rows of each fold, inside the Pipeline, and none uses the target, so the same imputer runs on new data in `predict.py`. They only see the numeric columns. The `<col>_was_missing` flags (`mnar_indicator_sources`) keep the fact that a value was missing, for the columns where that is informative.
 
+## Anomaly scores
+
+Values that break a domain rule are **invalid** and become gaps (`diagnostics.validity_rules`). An **anomaly** is different: a row whose *combination* of values is unusual (e.g. very young with many priors), even when each value is valid. Anomalies are real people, so they are not deleted. Instead, the pipeline can add how unusual each row is as an extra feature:
+
+| `anomaly.method` | Score | Notes |
+|---|---|---|
+| `none` | -- | default |
+| `isolation_forest` | the theory's s(x): about 0.5 for ordinary rows, close to 1 for anomalies | no scaling needed, fast |
+| `lof` | the Local Outlier Factor: about 1 for ordinary rows, well above 1 for anomalies | distance-based, so it runs after scaling; `n_neighbors` must be larger than the largest group of identical rows |
+
+The detector is fitted on the training rows of each fold, inside the Pipeline, and doesn't use the target, so it runs unchanged on new data. The scoreboard ranks every run on the same data, whatever its preprocessing: to measure what one setting adds, compare two runs that differ only in that setting.
+
 ## Predicting new data
 
-At the end of every run, `main.py` saves the final model (the whole fitted Pipeline: imputers, encoders, selected features and model, refit on all development rows) to `models/model.joblib` (`output.model_path` in `config.yaml`; each run overwrites it). To predict a CSV with the same columns as the training data (the target isn't needed):
+At the end of every run, `main.py` saves the final model (the whole fitted Pipeline: imputers, encoders, the anomaly detector if any, selected features and model, refit on all development rows) to `models/model.joblib` (`output.model_path` in `config.yaml`; each run overwrites it). To predict a CSV with the same columns as the training data (the target isn't needed):
 ```bash
 python predict.py data/compas_new_people.csv predictions.csv
 ```

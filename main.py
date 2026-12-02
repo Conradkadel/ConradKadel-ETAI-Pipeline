@@ -78,17 +78,21 @@ def main():
     scorers = build_scorers(metrics)
     n_jobs = cv_config.get("n_jobs", 1)
     selection_config = config.get("feature_selection") or {}
+    anomaly_config = config.get("anomaly") or {}                  # week 11
+    anomaly_method = anomaly_config.get("method", "none")
     selection_enabled = selection_config.get("enabled", False)
     print(f"Config: {config_path}   |   target: {config['data']['target']}   |   "
           f"classes: {class_names or sorted(y.unique().tolist())}")
     print(f"Model: {model_type}   |   selection metric: {selection_metric}   |   "
           f"{cv_config['n_splits']}-fold CV   |   feature selection: "
           f"{'min_votes ' + str(selection_config.get('min_votes', 2)) if selection_enabled else 'off'}   |   "
-          f"numeric imputer: {config['preprocessing'].get('imputation', {}).get('numeric_strategy', 'median')}")
+          f"numeric imputer: {config['preprocessing'].get('imputation', {}).get('numeric_strategy', 'median')}   |   "
+          f"anomaly score: {anomaly_method}")
     print(f"Data:  {len(X_dev)} development rows   |   {len(X_test)} test rows locked away (not used)")
 
     cache_dir = tempfile.mkdtemp(prefix="pipeline_cache_")       # deleted at the end of the run
-    pipeline = build_pipeline(config["preprocessing"], config["model"], selection_config, memory=cache_dir)
+    pipeline = build_pipeline(config["preprocessing"], config["model"], selection_config, memory=cache_dir,
+                              anomaly_config=anomaly_config)
     floor_pipeline = build_pipeline(config["preprocessing"], {"type": "dummy"})
     floor_scores, _ = cross_validate_pipeline(floor_pipeline, X_dev, y_dev, cv,
                                               {selection_metric: scorers[selection_metric]}, selection_metric, n_jobs)
@@ -151,6 +155,8 @@ def main():
 
     # week 8: which features the final model actually uses
     feature_names = pipeline.named_steps["prep"].get_feature_names_out()
+    if "anomaly" in pipeline.named_steps:                         # week 11: the anomaly step appends one column
+        feature_names = pipeline.named_steps["anomaly"].get_feature_names_out(feature_names)
     if selection_enabled:
         kept = list(feature_names[pipeline.named_steps["select"].get_support()])
         kept_line = f"Features kept: {len(kept)} of {len(feature_names)}: {', '.join(kept)}"
@@ -162,15 +168,16 @@ def main():
            "feature_selection": (f"min_votes {pipeline.named_steps['select'].min_votes}" if selection_enabled else "off"),
            "encoder": config["preprocessing"]["encoder"], "scaler": config["preprocessing"]["scaler"],
            "imputer": config["preprocessing"].get("imputation", {}).get("numeric_strategy", "median"),
+           "anomaly": anomaly_method,
            "params": str(config["model"].get("params")), "tuned_params": str(study.best_params) if tuning_enabled else "",
            "metric": selection_metric, "mean": final_scores["validation"].mean(),
            "std": final_scores["validation"].std(ddof=1), "untuned": untuned, "floor": floor,
            **{f"fold_{i}": score for i, score in enumerate(final_scores["validation"], start=1)}}
     runs = save_scores(config.get("output", {}).get("scoreboard", "results/runs.csv"), row)
     same = runs[(runs["data"] == row["data"]) & (runs["metric"] == selection_metric)]
-    board = (same.fillna({"feature_selection": "off", "imputer": "median"})   # runs before week 8 had no selection; before week 10 the imputer was the median
+    board = (same.fillna({"feature_selection": "off", "imputer": "median", "anomaly": "none"})   # runs before week 8 had no selection; before week 10 the imputer was the median; before week 11 there was no anomaly score
              .sort_values("mean", ascending=False)
-             [["run", "model", "tuned", "encoder", "scaler", "imputer", "feature_selection", "mean", "std", "untuned", "floor"]]
+             [["run", "model", "tuned", "encoder", "scaler", "imputer", "anomaly", "feature_selection", "mean", "std", "untuned", "floor"]]
              .rename(columns={"mean": selection_metric})
              .to_string(index=False, float_format=lambda v: f"{v:.3f}"))
     print(f"\nScoreboard (runs on the same data and metric; best first)\n{board}")

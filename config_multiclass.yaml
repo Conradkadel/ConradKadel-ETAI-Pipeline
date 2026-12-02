@@ -34,6 +34,12 @@ cv:
   selection_metric: "roc_auc_ovr"   # one of metrics: what tuning maximises and runs are ranked by
   n_jobs: 1             # folds fitted in parallel; -1 = all cores (only pays off for slow models, e.g. random forest)
 
+# Week 11: a learned step after preprocessing: adds an `anomaly_score` column (higher = more unusual).
+anomaly:
+  method: "none"                                    # none | isolation_forest | lof
+  n_neighbors: 20                                   # lof: larger than the largest group of identical rows
+  random_state: 42                                  # isolation_forest
+
 # The week 3 diagnosis, written down as cleaning rules (found in Practical/W3/notebooks/01_eda_introduction.ipynb).
 # clean_dataset() in src/preprocessing.py reads everything below, so it never hardcodes COMPAS's column names.
 diagnostics:

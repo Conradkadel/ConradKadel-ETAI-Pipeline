@@ -13,3 +13,5 @@ week6/
 results_multiclass/
 models/
 predictions.csv
+.venvETAI/
+.venv/
